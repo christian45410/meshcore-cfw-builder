@@ -1,0 +1,2 @@
+# Shell scripts run inside the Linux container and must keep LF endings
+*.sh text eol=lf

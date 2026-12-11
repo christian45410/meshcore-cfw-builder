@@ -7,15 +7,46 @@ services:
       # Host port 5000 → container port 5000
       - "5000:5000"
     volumes:
-      - pio-cache:/root/.platformio
+      - pio-cache:/home/builder/.platformio
+      - meshcore-mirror:/home/builder/meshcore_mirror
     environment:
       - HOST=0.0.0.0
       - PORT=5000
+
+      # ── Build capacity ─────────────────────────────────────────────────
+      # How many firmware builds compile at the same time. Each build uses
+      # about 1-1.5 GB of RAM and keeps a CPU core busy, so roughly:
+      # 1 for 2-4 GB RAM, 2 for 4-8 GB, 3-4 for 8 GB and up.
+      - MAX_CONCURRENT_BUILDS=2
+      # Builds allowed in the queue at once (running + waiting), all visitors together.
+      - MAX_PENDING_BUILDS=10
+
+      # ── Per-visitor limits (only for public IP addresses) ──────────────
+      - MAX_ACTIVE_BUILDS_PER_IP=1
+      - MAX_BUILDS_PER_IP_PER_HOUR=20
+
+      # ── Housekeeping ───────────────────────────────────────────────────
+      # Seconds a finished, never-downloaded build is kept before deletion.
+      - JOB_TTL_SECONDS=600
+      # Seconds between refreshes of the MeshCore source (minimum 300).
+      - MESHCORE_REFRESH_SECONDS=3600
+      # Build from a fork instead of the official MeshCore repository.
+      # - MESHCORE_REPO_URL=https://github.com/meshcore-dev/MeshCore.git
+
+      # Behind a reverse proxy (nginx, Caddy, Cloudflare Tunnel...)? Set this to
+      # the number of proxies so per-IP limits see the real visitor address.
+      # Leave it unset if the app is reachable directly.
+      # - TRUST_PROXY_HOPS=1
     restart: unless-stopped
     # Increase shared memory size – PlatformIO linker can use it heavily
     shm_size: 256m
+    # Optional: cap what the builder may use on a shared machine. Allow about
+    # 1.5 GB per concurrent build plus 512 MB for the app itself.
+    # mem_limit: 4g
+    # cpus: 4
 
 volumes:
   pio-cache:
     # Named volume managed by Docker; survives container removal
-    # To wipe the cache: docker volume rm firmware-builder_pio-cache
+    # To wipe the cache: docker volume rm <project>_pio-cache
+  meshcore-mirror:
