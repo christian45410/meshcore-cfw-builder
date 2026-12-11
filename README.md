@@ -1,6 +1,6 @@
 # MeshCore CFW Builder
 
-![alt text](https://github.com/christian45410/meshcore-cfw-builder/blob/main/Screenshot.png)
+![MeshCore firmware builder, board selection step](Screenshot.png)
 
 A web-based firmware builder for [MeshCore](https://github.com/meshcore-dev/MeshCore). Select your board, firmware type, and custom flags — get a compiled `.bin` back.
 
