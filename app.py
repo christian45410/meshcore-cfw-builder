@@ -147,6 +147,7 @@ ENV_TO_VARIANT: dict       = {}     # env_id → variant folder name
 ENV_TYPE_MAP:   dict       = {}     # env_id → type_key
 ENV_INJECT_INFO: dict      = {}     # env_id → {base_section, repeater_env_id} for synthetic hybrids
 ENV_PLATFORM:   dict       = {}     # env_id → platform key from PLATFORMS
+ENV_RADIO:      dict       = {}     # env_id → radio chip ("sx1276" or "")
 VARIANT_CACHE_LOCK         = threading.Lock()
 VARIANT_READY              = threading.Event()
 
@@ -248,13 +249,27 @@ def _discover_variants(repo_dir: Path) -> list:
             })
 
         if matching:
-            results[folder] = (platform, matching)
+            results[folder] = (platform, matching, _detect_radio(ini.parent, content))
 
     return [
         {"id": folder, "label": _variant_folder_to_label(folder),
-         "platform": results[folder][0], "envs": results[folder][1]}
+         "platform": results[folder][0], "envs": results[folder][1],
+         "radio": results[folder][2]}
         for folder in sorted(results, key=str.lower)
     ]
+
+
+def _detect_radio(variant_dir: Path, ini_content: str) -> str:
+    """Return "sx1276" for boards built around the SX1276, otherwise ""."""
+    if re.search(r'RADIO_CLASS\s*=\s*CustomSX1276\b', ini_content):
+        return "sx1276"
+    for header in variant_dir.glob("*.h"):
+        try:
+            if re.search(r'\bCustomSX1276\b', header.read_text(encoding="utf-8", errors="ignore")):
+                return "sx1276"
+        except OSError:
+            pass
+    return ""
 
 
 VARIANT_REFRESH_INTERVAL = _env_int("MESHCORE_REFRESH_SECONDS", 3600, 300)  # seconds between source refreshes
@@ -283,11 +298,13 @@ def _refresh_variants():
             ENV_TYPE_MAP.clear()
             ENV_INJECT_INFO.clear()
             ENV_PLATFORM.clear()
+            ENV_RADIO.clear()
             for v in data:
                 for e in v["envs"]:
                     ENV_TO_VARIANT[e["id"]] = v["id"]
                     ENV_TYPE_MAP[e["id"]]   = e["type"]
                     ENV_PLATFORM[e["id"]]   = v["platform"]
+                    ENV_RADIO[e["id"]]      = v.get("radio", "")
                     if e.get("inject"):
                         ENV_INJECT_INFO[e["id"]] = {
                             "base_section":    e["base_section"],
@@ -320,11 +337,11 @@ FLAGS = [
      "env_types": ["repeater", "room_server", "repeater_room_hybrid"]},
     {"key": "ADVERT_LAT",     "label": "Latitude",         "default": "0.0",
      "file": "variant", "section": "$env", "group": "Node Settings",
-     "validate": "lat",
+     "validate": "lat", "row": "start",
      "env_types": ["repeater", "room_server", "repeater_room_hybrid"]},
     {"key": "ADVERT_LON",     "label": "Longitude",        "default": "0.0",
      "file": "variant", "section": "$env", "group": "Node Settings",
-     "validate": "lon",
+     "validate": "lon", "row": "end",
      "env_types": ["repeater", "room_server", "repeater_room_hybrid"]},
     {"key": "ADMIN_PASSWORD", "label": "Admin Password",   "default": "password",
      "file": "variant", "section": "$env", "group": "Node Settings", "quoted": True,
@@ -349,6 +366,38 @@ FLAGS = [
      "file": "variant", "section": "$env", "group": "WiFi Settings", "quoted": True,
      "validate": "text", "max_bytes": 63,
      "env_types": ["companion_radio_wifi"]},
+    # ── Radio ─────────────────────────────────────────────────────────────────
+    # These are the defaults a node starts with. Settings saved on the node
+    # (changed from the app or CLI) take over after the first boot.
+    {"key": "LORA_FREQ",      "label": "Frequency (MHz)",  "default": "869.618",
+     "file": "variant", "section": "$env", "group": "Radio Settings",
+     "validate": "number", "min": 137, "max": 1020, "decimals": 3,
+     "note": "Use the same radio settings as the rest of your mesh. They are the "
+             "node's starting values: settings saved on the node take over after first boot.",
+     "env_types": "all"},
+    {"key": "LORA_BW",        "label": "Bandwidth (kHz)",  "default": "62.5",
+     "file": "variant", "section": "$env", "group": "Radio Settings",
+     "validate": "choice",
+     "choices": ["7.8", "10.4", "15.6", "20.8", "31.25", "41.7", "62.5", "125", "250", "500"],
+     "env_types": "all"},
+    {"key": "LORA_SF",        "label": "Spreading Factor", "default": "8",
+     "file": "variant", "section": "$env", "group": "Radio Settings",
+     "validate": "choice", "choices": ["7", "8", "9", "10", "11", "12"], "row": "start",
+     "env_types": "all"},
+    {"key": "LORA_CR",        "label": "Coding Rate",      "default": "5",
+     "file": "variant", "section": "$env", "group": "Radio Settings",
+     "validate": "choice", "choices": ["5", "6", "7", "8"],
+     "choice_labels": ["4/5", "4/6", "4/7", "4/8"], "row": "end",
+     "env_types": "all"},
+    # Crystal drift correction, added to every frequency the radio tunes to.
+    # Only offered for SX1276 boards (no TCXO); see patch_sx1276_offset().
+    {"key": "LORA_FREQ_OFFSET_KHZ", "label": "Frequency Correction (kHz)", "default": "0",
+     "file": "variant", "section": "$env", "group": "Radio Settings",
+     "validate": "number", "min": -100, "max": 100, "decimals": 3,
+     "note": "Corrects this board's crystal drift and applies on every frequency, "
+             "including ones set later from the app. If its signal measures 5 kHz "
+             "above where it should be, enter -5. Leave at 0 for no correction.",
+     "env_types": "all", "radios": ["sx1276"]},
 ]
 FLAGS_BY_KEY = {f["key"]: f for f in FLAGS}
 
@@ -385,6 +434,20 @@ def validate_flag_value(flag: dict, value) -> tuple[str | None, str | None]:
             return None, f"{label}: must be a number between -{limit} and {limit}"
         return value, None
 
+    if kind == "number":
+        decimals = flag.get("decimals", 3)
+        lo, hi = flag["min"], flag["max"]
+        pattern = r'-?\d{1,4}' + (r'(\.\d{1,%d})?' % decimals if decimals else "")
+        if not re.fullmatch(pattern, value) or not lo <= float(value) <= hi:
+            return None, (f"{label}: must be a number between {lo} and {hi}"
+                          f" with at most {decimals} decimals")
+        return value, None
+
+    if kind == "choice":
+        if value not in flag["choices"]:
+            return None, f"{label}: must be one of {', '.join(flag['choices'])}"
+        return value, None
+
     # free text
     if not value:
         return None, f"{label}: must not be empty"
@@ -399,7 +462,16 @@ def validate_flag_value(flag: dict, value) -> tuple[str | None, str | None]:
     return value, None
 
 
-def validate_flags(raw_flags, env_type: str) -> tuple[dict, list[str]]:
+def flag_applies(flag: dict, env_type: str, radio: str) -> bool:
+    """True if this setting is offered for this firmware type and radio chip."""
+    et = flag.get("env_types", "all")
+    if et != "all" and env_type not in et:
+        return False
+    radios = flag.get("radios")
+    return radios is None or radio in radios
+
+
+def validate_flags(raw_flags, env_type: str, radio: str = "") -> tuple[dict, list[str]]:
     """Validate the user's flags for this env type. Returns (clean_flags, errors)."""
     if raw_flags is None:
         raw_flags = {}
@@ -411,9 +483,8 @@ def validate_flags(raw_flags, env_type: str) -> tuple[dict, list[str]]:
         if flag is None:
             errors.append(f"Unknown flag: {str(key)[:40]}")
             continue
-        et = flag.get("env_types", "all")
-        if et != "all" and env_type not in et:
-            continue  # not used by this firmware type; ignore
+        if not flag_applies(flag, env_type, radio):
+            continue  # not used by this firmware type or radio; ignore
         val, err = validate_flag_value(flag, value)
         if err:
             errors.append(err)
@@ -527,6 +598,8 @@ def apply_custom_flags(repo_dir: Path, env_id: str, variant_folder: str,
         value = str(custom[key]).strip()
         if not value:
             continue
+        if key == "LORA_FREQ_OFFSET_KHZ" and float(value) == 0:
+            continue    # no correction: leave the radio driver untouched
 
         # Filter by env type
         et = flag.get("env_types", "all")
@@ -548,6 +621,39 @@ def apply_custom_flags(repo_dir: Path, env_id: str, variant_folder: str,
         target_file = root_ini if flag["file"] == "root" else variant_ini
         if target_file.exists():
             set_flag_in_file(target_file, section, key, raw_value)
+
+
+# ── SX1276 frequency correction ──────────────────────────────────────────────
+# SX1276 boards use a plain crystal, so their real frequency can be off by
+# 10-20 kHz, enough to miss packets at narrow bandwidths. RadioLib sends every
+# frequency change (begin(), the board's radio_set_params(), the wrapper) through
+# the virtual SX1276::setFrequency(), so overriding it in CustomSX1276 corrects
+# every tune, including after the frequency is changed from the app.
+_SX1276_ANCHOR = re.compile(r'(CustomSX1276\s*\(\s*Module\s*\*\s*mod\s*\)\s*:\s*SX1276\s*\(\s*mod\s*\)\s*\{\s*\})')
+_SX1276_OVERRIDE = """
+#ifdef LORA_FREQ_OFFSET_KHZ
+    // Added by the firmware builder: crystal drift correction
+    int16_t setFrequency(float freq) override {
+      return SX1276::setFrequency(freq + (float)(LORA_FREQ_OFFSET_KHZ) / 1000.0f);
+    }
+#endif
+"""
+
+
+def patch_sx1276_offset(repo_dir: Path):
+    """Make CustomSX1276 add LORA_FREQ_OFFSET_KHZ to every frequency it tunes to."""
+    header = repo_dir / "src" / "helpers" / "radiolib" / "CustomSX1276.h"
+    if not header.exists():
+        raise RuntimeError("Frequency correction: CustomSX1276.h not found in MeshCore")
+    text = header.read_text(encoding="utf-8")
+    if "setFrequency(float freq) override" in text:
+        raise RuntimeError("Frequency correction: CustomSX1276 already overrides "
+                           "setFrequency; the builder needs updating for this MeshCore version")
+    new_text, n = _SX1276_ANCHOR.subn(lambda m: m.group(1) + _SX1276_OVERRIDE, text, count=1)
+    if n != 1:
+        raise RuntimeError("Frequency correction: could not find the CustomSX1276 "
+                           "constructor; the builder needs updating for this MeshCore version")
+    header.write_text(new_text, encoding="utf-8")
 
 
 # ── Hybrid env injection ──────────────────────────────────────────────────
@@ -727,6 +833,10 @@ def run_build(job_id: str, env_id: str, variant_folder: str, env_type: str,
         # 2. Apply custom flags
         log("[builder] Applying custom build flags ...")
         apply_custom_flags(repo_dir, env_id, variant_folder, env_type, custom_flags)
+        offset = custom_flags.get("LORA_FREQ_OFFSET_KHZ")
+        if offset and float(offset) != 0:
+            patch_sx1276_offset(repo_dir)
+            log(f"[builder] Frequency correction: {float(offset):+g} kHz")
         log("[builder] Flags applied.")
 
         # 2b. Capture files for the debug viewer
@@ -737,6 +847,9 @@ def run_build(job_id: str, env_id: str, variant_folder: str, env_type: str,
         if _v_ini.exists():
             debug_files[f"variants/{variant_folder}/platformio.ini"] = \
                 _v_ini.read_text(encoding="utf-8")
+        if offset and float(offset) != 0:
+            _sx = repo_dir / "src" / "helpers" / "radiolib" / "CustomSX1276.h"
+            debug_files["src/helpers/radiolib/CustomSX1276.h"] = _sx.read_text(encoding="utf-8")
 
         # Check whether examples/simple_repeater_room_server exists
         _hybrid_dir = repo_dir / "examples" / "simple_repeater_room_server"
@@ -929,13 +1042,14 @@ def api_build():
         variant_folder = ENV_TO_VARIANT.get(env_id)
         env_type       = ENV_TYPE_MAP.get(env_id, "")
         platform       = ENV_PLATFORM.get(env_id, "")
+        radio          = ENV_RADIO.get(env_id, "")
 
     if not variant_folder:
         if not cache_loaded:
             return jsonify({"error": "Variants still loading – please wait and try again"}), 503
         return jsonify({"error": "Invalid env"}), 400
 
-    custom_flags, errors = validate_flags(data.get("flags"), env_type)
+    custom_flags, errors = validate_flags(data.get("flags"), env_type, radio)
     if errors:
         return jsonify({"error": "; ".join(errors), "errors": errors}), 400
 

@@ -276,7 +276,7 @@ code { font-family: var(--mono); font-size: 0.88em; background: var(--sunken); p
 .field-row + .field, .field + .field-row { margin-top: 0.9rem; }
 label { display: block; font-size: 0.88rem; font-weight: 550; margin-bottom: 0.35rem; }
 .input-wrap { display: flex; gap: 0.4rem; }
-input[type="text"], input[type="search"], input[type="password"] {
+input[type="text"], input[type="search"], input[type="password"], .field select {
   width: 100%;
   height: 42px;
   padding: 0 0.8rem;
@@ -287,8 +287,18 @@ input[type="text"], input[type="search"], input[type="password"] {
   border: 1px solid var(--line-strong);
   border-radius: var(--r-sm);
 }
+.field select {
+  -webkit-appearance: none;
+  appearance: none;
+  padding-right: 2.2rem;
+  cursor: pointer;
+  background-image: linear-gradient(45deg, transparent 50%, var(--ink-2) 50%), linear-gradient(135deg, var(--ink-2) 50%, transparent 50%);
+  background-position: calc(100% - 1.05rem) 50%, calc(100% - 0.75rem) 50%;
+  background-size: 0.3rem 0.3rem;
+  background-repeat: no-repeat;
+}
 input::placeholder { color: var(--ink-3); }
-input:focus { outline: none; border-color: var(--ink-2); box-shadow: var(--ring); }
+input:focus, .field select:focus { outline: none; border-color: var(--ink-2); box-shadow: var(--ring); }
 input[aria-invalid="true"] { border-color: var(--bad); }
 input.pin { font-family: var(--mono); letter-spacing: 0.2em; }
 .field-note { font-size: 0.8rem; color: var(--ink-3); margin-top: 0.3rem; }
@@ -457,7 +467,7 @@ details.files summary:hover { color: var(--ink); }
   .summary .edit { display: none; }
   .terminal { height: 280px; }
   /* 16px stops iOS Safari zooming into a field on focus */
-  input[type="text"], input[type="search"], input[type="password"] { font-size: 16px; height: 46px; }
+  input[type="text"], input[type="search"], input[type="password"], .field select { font-size: 16px; height: 46px; }
   .mini-btn { height: 46px; }
   .btn { height: 46px; }
 }

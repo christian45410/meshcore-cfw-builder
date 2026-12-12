@@ -241,7 +241,9 @@
   }
 
   // ── 3 · Settings ────────────────────────────────────────────────────────
-  const applies = f => f.env_types === 'all' || (Array.isArray(f.env_types) && f.env_types.includes(S.type));
+  const applies = f =>
+    (f.env_types === 'all' || (Array.isArray(f.env_types) && f.env_types.includes(S.type))) &&
+    (!f.radios || (S.board && f.radios.includes(S.board.radio)));
 
   function validate(f, v) {
     v = v.trim();
@@ -250,6 +252,13 @@
       const lim = f.validate === 'lat' ? 90 : 180;
       return /^-?\d{1,3}(\.\d{1,8})?$/.test(v) && Math.abs(parseFloat(v)) <= lim ? '' : `Enter a number between -${lim} and ${lim}.`;
     }
+    if (f.validate === 'number') {
+      const d = f.decimals || 0;
+      const re = new RegExp('^-?\\d{1,4}' + (d ? '(\\.\\d{1,' + d + '})?' : '') + '$');
+      return re.test(v) && parseFloat(v) >= f.min && parseFloat(v) <= f.max
+        ? '' : `Enter a number from ${f.min} to ${f.max}` + (d ? `, up to ${d} decimals.` : '.');
+    }
+    if (f.validate === 'choice') return f.choices.includes(v) ? '' : 'Pick one of the options.';
     if (!v) return 'This can’t be empty.';
     const bad = [...new Set([...v].filter(c => FORBIDDEN.has(c) || c.charCodeAt(0) < 32))];
     if (bad.length) return 'Not allowed: ' + bad.map(c => c.charCodeAt(0) < 32 ? 'line breaks' : c).join(' ');
@@ -258,7 +267,11 @@
     return '';
   }
 
-  function stored(f) { const v = localStorage.getItem('flag_' + f.key); return v !== null ? v : f.default; }
+  function stored(f) {
+    const v = localStorage.getItem('flag_' + f.key);
+    if (v === null || (f.validate === 'choice' && !f.choices.includes(v))) return f.default;
+    return v;
+  }
 
   function renderSettings() {
     const form = $('settingsForm');
@@ -282,18 +295,32 @@
         field.className = 'field';
         const isPin = f.validate === 'digits6';
         const isSecret = /PASSWORD|PWD/.test(f.key);
+        const isNum = ['lat', 'lon', 'number'].includes(f.validate);
+        const control = f.validate === 'choice'
+          ? `<select id="f_${f.key}"></select>`
+          : `<input type="text" id="f_${f.key}" autocomplete="off" spellcheck="false"
+                   ${isPin ? 'inputmode="numeric" maxlength="6" class="pin"' : ''}
+                   ${isNum ? 'inputmode="decimal"' : ''}>`;
+        const note = f.note || (isSecret ? 'Change this from the default before you deploy the node.' : '');
         field.innerHTML = `
           <label for="f_${f.key}"></label>
           <div class="input-wrap">
-            <input type="text" id="f_${f.key}" autocomplete="off" spellcheck="false"
-                   ${isPin ? 'inputmode="numeric" maxlength="6" class="pin"' : ''}
-                   ${f.validate === 'lat' || f.validate === 'lon' ? 'inputmode="decimal"' : ''}>
+            ${control}
             <button type="button" class="mini-btn" title="Reset to default">Reset</button>
           </div>
           <div class="field-error" hidden></div>
-          ${isSecret ? '<div class="field-note">Change this from the default before you deploy the node.</div>' : ''}`;
+          ${note ? '<div class="field-note"></div>' : ''}`;
         field.querySelector('label').textContent = f.label;
-        const input = field.querySelector('input');
+        if (note) field.querySelector('.field-note').textContent = note;
+        const input = field.querySelector('input, select');
+        if (f.validate === 'choice') {
+          f.choices.forEach((c, i) => {
+            const o = document.createElement('option');
+            o.value = c;
+            o.textContent = (f.choice_labels || f.choices)[i];
+            input.appendChild(o);
+          });
+        }
         input.value = stored(f);
         const err = field.querySelector('.field-error');
         const check = () => {
@@ -304,27 +331,26 @@
           localStorage.setItem('flag_' + f.key, input.value);
           updateContinue();
         };
-        input.addEventListener('input', check);
+        input.addEventListener(f.validate === 'choice' ? 'change' : 'input', check);
         field.querySelector('.mini-btn').addEventListener('click', () => { input.value = f.default; check(); });
         input.dataset.key = f.key;
-        // latitude and longitude share a row
-        if (f.validate === 'lat') { row = document.createElement('div'); row.className = 'field-row'; set.appendChild(row); row.appendChild(field); continue; }
-        if (f.validate === 'lon' && row) { row.appendChild(field); row = null; continue; }
+        // paired fields (latitude/longitude, spreading factor/coding rate) share a row
+        if (f.row === 'start') { row = document.createElement('div'); row.className = 'field-row'; set.appendChild(row); row.appendChild(field); continue; }
+        if (f.row === 'end' && row) { row.appendChild(field); row = null; continue; }
         set.appendChild(field);
-        check();
       }
       form.appendChild(set);
     }
-    form.querySelectorAll('input').forEach(i => i.dispatchEvent(new Event('input')));
+    form.querySelectorAll('[data-key]').forEach(i => i.dispatchEvent(new Event(i.tagName === 'SELECT' ? 'change' : 'input')));
   }
 
   function collectFlags() {
     const out = {};
-    $('settingsForm').querySelectorAll('input[data-key]').forEach(i => out[i.dataset.key] = i.value.trim());
+    $('settingsForm').querySelectorAll('[data-key]').forEach(i => out[i.dataset.key] = i.value.trim());
     return out;
   }
   function settingsValid() {
-    return [...$('settingsForm').querySelectorAll('input[data-key]')].every(i => i.getAttribute('aria-invalid') !== 'true');
+    return [...$('settingsForm').querySelectorAll('[data-key]')].every(i => i.getAttribute('aria-invalid') !== 'true');
   }
   function updateContinue() { $('toBuild').disabled = !settingsValid(); }
 
@@ -342,7 +368,9 @@
     const flags = collectFlags();
     FLAGS.filter(applies).forEach(f => {
       const secret = /PASSWORD|PWD|PIN/.test(f.key);
-      rows.push([f.label, secret ? '•'.repeat(Math.min(flags[f.key].length, 10)) : flags[f.key], 2]);
+      let v = flags[f.key];
+      if (f.choice_labels) v = f.choice_labels[f.choices.indexOf(v)] || v;
+      rows.push([f.label, secret ? '•'.repeat(Math.min(v.length, 10)) : v, 2]);
     });
     const dl = $('summary');
     dl.innerHTML = '';
